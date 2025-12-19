@@ -1,0 +1,136 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<title>Finger Cursor PERFECT SYNC</title>
+
+<script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands@0.4/hands.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils@0.3/camera_utils.js"></script>
+
+<style>
+html,body{
+  margin:0;
+  padding:0;
+  overflow:hidden;
+  background:#000;
+}
+video,canvas{ display:none; }
+
+#cursor{
+  position:fixed;
+  width:14px;
+  height:14px;
+  border:2px solid #00ffd5;
+  border-radius:50%;
+  transform:translate(-50%,-50%);
+  pointer-events:none;
+}
+</style>
+</head>
+
+<body>
+<video id="video" autoplay playsinline muted></video>
+<div id="cursor"></div>
+
+<script>
+/* ========= DOM ========= */
+const video  = document.getElementById("video");
+const cursor = document.getElementById("cursor");
+
+/* ========= カメラ ========= */
+navigator.mediaDevices.getUserMedia({
+  video:{ width:1280, height:720, frameRate:30 }
+}).then(s=> video.srcObject = s);
+
+/* ========= 座標 ========= */
+let cx = innerWidth/2, cy = innerHeight/2;
+let tx = cx, ty = cy;
+
+/* 指速度（px/ms） */
+let fingerVX = 0;
+let fingerVY = 0;
+
+/* 時刻管理 */
+let lastInputTime  = performance.now();
+let lastRenderTime = performance.now();
+
+/* ========= 調整（完成値） ========= */
+const SPEED_GAIN = 1.0;   // 基本は1.0（ズレ防止）
+const DEAD_ZONE  = 0.4;
+
+/* ========= 有効レンジ補正 ========= */
+function normalize(v, min=0.12, max=0.88){
+  v = (v - min) / (max - min);
+  return Math.max(0, Math.min(1, v));
+}
+
+/* ========= MediaPipe ========= */
+const hands = new Hands({
+  locateFile: f =>
+    `https://cdn.jsdelivr.net/npm/@mediapipe/hands@0.4/${f}`
+});
+
+hands.setOptions({
+  maxNumHands: 1,
+  modelComplexity: 1,
+  minDetectionConfidence: 0.7,
+  minTrackingConfidence: 0.7,
+  selfieMode: true
+});
+
+/* ========= 入力サンプリング（時間正規化） ========= */
+hands.onResults(res=>{
+  if(!res.multiHandLandmarks?.length) return;
+  const lm = res.multiHandLandmarks[0];
+
+  // 安定関節（指先禁止）
+  const ix = (lm[6].x + lm[7].x) * 0.5;
+  const iy = (lm[6].y + lm[7].y) * 0.5;
+
+  const now = performance.now();
+  const dt  = Math.max(1, now - lastInputTime); // ms
+
+  const nx = normalize(ix) * innerWidth;
+  const ny = normalize(iy) * innerHeight;
+
+  fingerVX = ((nx - tx) / dt) * SPEED_GAIN;
+  fingerVY = ((ny - ty) / dt) * SPEED_GAIN;
+
+  tx = nx;
+  ty = ny;
+  lastInputTime = now;
+});
+
+/* ========= 描画（時間積分・位相一致） ========= */
+function render(){
+  const now = performance.now();
+  const dt  = Math.min(32, now - lastRenderTime); // ms
+  lastRenderTime = now;
+
+  cx += fingerVX * dt;
+  cy += fingerVY * dt;
+
+  // 指停止時の完全同期
+  if(Math.abs(tx - cx) < DEAD_ZONE) cx = tx;
+  if(Math.abs(ty - cy) < DEAD_ZONE) cy = ty;
+
+  cx = Math.max(0, Math.min(innerWidth,  cx));
+  cy = Math.max(0, Math.min(innerHeight, cy));
+
+  cursor.style.left = cx + "px";
+  cursor.style.top  = cy + "px";
+
+  requestAnimationFrame(render);
+}
+render();
+
+/* ========= Camera Utils ========= */
+const cam = new Camera(video,{
+  onFrame: async ()=> hands.send({image: video}),
+  width:1280,
+  height:720
+});
+cam.start();
+</script>
+</body>
+</html>
